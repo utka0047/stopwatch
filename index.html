@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Секундомер и таймер</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Время</h1>
+    <nav class="tabs" aria-label="Режим">
+      <button id="stopwatchTab" type="button" aria-selected="true">Секундомер</button>
+      <button id="timerTab" type="button" aria-selected="false">Таймер</button>
+    </nav>
+    <label id="timerSettings" hidden>
+      Время таймера (MM:SS:CC)
+      <input id="durationInput" value="01:00:00" placeholder="01:30:50"
+             inputmode="numeric" autocomplete="off">
+    </label>
+    <output id="display" aria-live="off">00:00:00</output>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div class="buttons">
+      <button id="startBtn" type="button">Старт</button>
+      <button id="pauseBtn" type="button" disabled>Пауза</button>
+      <button id="resetBtn" type="button">Сброс</button>
+    </div>
+  </main>
+</body>
+</html>
