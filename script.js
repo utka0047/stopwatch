@@ -1,40 +1,122 @@
-const $ = id => document.getElementById(id);
-const STORAGE_KEY = 'stopwatch-state';
+const elements = {
+  display: document.getElementById('display'),
+  stopwatchTab: document.getElementById('stopwatchTab'),
+  timerTab: document.getElementById('timerTab'),
+  timerSettings: document.getElementById('timerSettings'),
+  durationInput: document.getElementById('durationInput'),
+  startButton: document.getElementById('startBtn'),
+  pauseButton: document.getElementById('pauseBtn'),
+  resetButton: document.getElementById('resetBtn'),
+  status: document.getElementById('status'),
+  themeButton: document.getElementById('themeButton')
+};
 
-function emptyState() {
+const STORAGE_KEY = 'stopwatch-state';
+const THEME_STORAGE_KEY = 'stopwatch-theme';
+const MILLISECONDS_PER_CENTISECOND = 10;
+const CENTISECONDS_PER_SECOND = 100;
+const CENTISECONDS_PER_MINUTE = 60 * CENTISECONDS_PER_SECOND;
+
+function createInitialState() {
   return {
     mode: 'stopwatch',
-    stopwatch: { elapsed: 0, startedAt: null },
-    timer: { duration: 0, remaining: 0, startedAt: null, finished: false }
+    stopwatch: {
+      elapsedCentiseconds: 0,
+      startedAtMs: null
+    },
+    timer: {
+      durationCentiseconds: 0,
+      remainingCentiseconds: 0,
+      startedAtMs: null,
+      isFinished: false
+    }
   };
+}
+
+function readNonNegativeNumber(value) {
+  const number = Number(value);
+  if (Number.isFinite(number) && number >= 0) return number;
+  return 0;
+}
+
+function readStartTime(value) {
+  if (Number.isFinite(value)) return value;
+  return null;
 }
 
 function loadState() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (!saved) return emptyState();
+    const savedText = localStorage.getItem(STORAGE_KEY);
+    if (savedText === null) return createInitialState();
 
-    const state = emptyState();
+    const saved = JSON.parse(savedText);
+    const state = createInitialState();
+    if (!saved) return state;
+
     state.mode = saved.mode === 'timer' ? 'timer' : 'stopwatch';
-    state.stopwatch.elapsed = Math.max(0, Number(saved.stopwatch?.elapsed) || 0);
-    state.stopwatch.startedAt = Number.isFinite(saved.stopwatch?.startedAt)
-      ? saved.stopwatch.startedAt
-      : null;
-    state.timer.duration = Math.max(0, Number(saved.timer?.duration) || 0);
-    state.timer.remaining = Math.max(0, Number(saved.timer?.remaining) || 0);
-    state.timer.startedAt = Number.isFinite(saved.timer?.startedAt)
-      ? saved.timer.startedAt
-      : null;
-    state.timer.finished = Boolean(saved.timer?.finished);
+
+    const savedStopwatch = saved.stopwatch || {};
+    state.stopwatch.elapsedCentiseconds = readNonNegativeNumber(
+      savedStopwatch.elapsedCentiseconds ?? savedStopwatch.elapsed
+    );
+    state.stopwatch.startedAtMs = readStartTime(
+      savedStopwatch.startedAtMs ?? savedStopwatch.startedAt
+    );
+
+    const savedTimer = saved.timer || {};
+    state.timer.durationCentiseconds = readNonNegativeNumber(
+      savedTimer.durationCentiseconds ?? savedTimer.duration
+    );
+    state.timer.remainingCentiseconds = readNonNegativeNumber(
+      savedTimer.remainingCentiseconds ?? savedTimer.remaining
+    );
+    state.timer.startedAtMs = readStartTime(
+      savedTimer.startedAtMs ?? savedTimer.startedAt
+    );
+    state.timer.isFinished = Boolean(savedTimer.isFinished ?? savedTimer.finished);
+
     return state;
   } catch (error) {
     console.error('Не удалось восстановить состояние таймера:', error);
-    return emptyState();
+    return createInitialState();
   }
 }
 
 const state = loadState();
-let inputError = false;
+let timerTickInterval = null;
+let hasInputError = false;
+let currentTheme = loadTheme();
+
+function loadTheme() {
+  try {
+    if (localStorage.getItem(THEME_STORAGE_KEY) === 'dark') return 'dark';
+  } catch (error) {
+    console.error('Не удалось восстановить тему:', error);
+  }
+  return 'light';
+}
+
+function applyTheme() {
+  const isDarkTheme = currentTheme === 'dark';
+  document.body.dataset.theme = currentTheme;
+  elements.themeButton.textContent = isDarkTheme ? 'Светлая тема' : 'Тёмная тема';
+  elements.themeButton.setAttribute('aria-pressed', String(isDarkTheme));
+}
+
+function toggleTheme() {
+  if (currentTheme === 'dark') {
+    currentTheme = 'light';
+  } else {
+    currentTheme = 'dark';
+  }
+
+  applyTheme();
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, currentTheme);
+  } catch (error) {
+    console.error('Не удалось сохранить тему:', error);
+  }
+}
 
 function saveState() {
   try {
@@ -46,169 +128,243 @@ function saveState() {
 
 function formatTime(centiseconds) {
   const total = Math.floor(Math.max(0, centiseconds));
-  const minutes = String(Math.floor(total / 6000)).padStart(2, '0');
-  const seconds = String(Math.floor(total / 100) % 60).padStart(2, '0');
-  const hundredths = String(total % 100).padStart(2, '0');
-  return `${minutes}:${seconds}:${hundredths}`;
+  const minutes = Math.floor(total / CENTISECONDS_PER_MINUTE);
+  const seconds = Math.floor(total / CENTISECONDS_PER_SECOND) % 60;
+  const hundredths = total % CENTISECONDS_PER_SECOND;
+
+  return [
+    String(minutes).padStart(2, '0'),
+    String(seconds).padStart(2, '0'),
+    String(hundredths).padStart(2, '0')
+  ].join(':');
 }
 
-function parseTime(value) {
+function parseTimeInput(value) {
   const match = value.trim().match(/^(\d+):([0-5]\d):(\d{2})$/);
   if (!match) return null;
-  return (Number(match[1]) * 60 + Number(match[2])) * 100 + Number(match[3]);
+
+  const minutes = Number(match[1]);
+  const seconds = Number(match[2]);
+  const hundredths = Number(match[3]);
+
+  return (minutes * 60 + seconds) * CENTISECONDS_PER_SECOND + hundredths;
 }
 
-function timerRemaining(now) {
+function getStopwatchTime(now) {
+  const stopwatch = state.stopwatch;
+  if (stopwatch.startedAtMs === null) return stopwatch.elapsedCentiseconds;
+
+  const elapsedMs = now - stopwatch.startedAtMs;
+  return stopwatch.elapsedCentiseconds +
+    Math.floor(elapsedMs / MILLISECONDS_PER_CENTISECOND);
+}
+
+function getTimerTimeRemaining(now) {
   const timer = state.timer;
-  if (timer.startedAt === null) return timer.remaining;
-  return Math.max(0, timer.remaining - Math.floor((now - timer.startedAt) / 10));
+  if (timer.startedAtMs === null) return timer.remainingCentiseconds;
+
+  const elapsedMs = now - timer.startedAtMs;
+  const elapsedCentiseconds = Math.floor(elapsedMs / MILLISECONDS_PER_CENTISECOND);
+  return Math.max(0, timer.remainingCentiseconds - elapsedCentiseconds);
 }
 
-function isRunning() {
-  return state.stopwatch.startedAt !== null || state.timer.startedAt !== null;
+function isAnyClockRunning() {
+  return state.stopwatch.startedAtMs !== null ||
+    state.timer.startedAtMs !== null;
 }
 
-function render() {
+function finishTimerIfTimeIsUp(now) {
+  const timer = state.timer;
+  if (timer.startedAtMs === null) return;
+  if (getTimerTimeRemaining(now) > 0) return;
+
+  timer.remainingCentiseconds = 0;
+  timer.startedAtMs = null;
+  timer.isFinished = true;
+  saveState();
+}
+
+function updatePage() {
   const now = Date.now();
+  finishTimerIfTimeIsUp(now);
+
+  let timeToDisplay;
+  if (state.mode === 'timer') {
+    timeToDisplay = getTimerTimeRemaining(now);
+  } else {
+    timeToDisplay = getStopwatchTime(now);
+  }
+
+  elements.display.textContent = formatTime(timeToDisplay);
+  elements.stopwatchTab.setAttribute(
+    'aria-selected',
+    String(state.mode === 'stopwatch')
+  );
+  elements.timerTab.setAttribute(
+    'aria-selected',
+    String(state.mode === 'timer')
+  );
+  elements.timerSettings.hidden = state.mode !== 'timer';
+
+  let currentClockIsRunning;
+  if (state.mode === 'timer') {
+    currentClockIsRunning = state.timer.startedAtMs !== null;
+  } else {
+    currentClockIsRunning = state.stopwatch.startedAtMs !== null;
+  }
+
+  elements.startButton.disabled = currentClockIsRunning;
+  elements.pauseButton.disabled = !currentClockIsRunning;
+  elements.durationInput.disabled = state.timer.startedAtMs !== null;
+
+  if (state.mode === 'timer' && hasInputError) {
+    elements.status.textContent = 'Введите время в формате MM:SS:CC.';
+  } else if (state.mode === 'timer' && state.timer.isFinished) {
+    elements.status.textContent = 'Время вышло!';
+  } else {
+    elements.status.textContent = '';
+  }
+
+  if (!isAnyClockRunning() && timerTickInterval !== null) {
+    clearInterval(timerTickInterval);
+    timerTickInterval = null;
+  }
+}
+
+function startPageUpdates() {
+  if (timerTickInterval === null) {
+    timerTickInterval = setInterval(updatePage, 10);
+  }
+}
+
+function startStopwatch() {
+  const stopwatch = state.stopwatch;
+  if (stopwatch.startedAtMs !== null) return;
+
+  stopwatch.startedAtMs = Date.now();
+}
+
+function startTimer() {
   const timer = state.timer;
+  if (timer.startedAtMs !== null) return;
 
-  if (timer.startedAt !== null && timerRemaining(now) === 0) {
-    timer.remaining = 0;
-    timer.startedAt = null;
-    timer.finished = true;
+  const enteredDuration = parseTimeInput(elements.durationInput.value);
+  if (enteredDuration === null || enteredDuration === 0) {
+    hasInputError = true;
+    updatePage();
+    return;
+  }
+
+  hasInputError = false;
+  if (enteredDuration !== timer.durationCentiseconds) {
+    timer.durationCentiseconds = enteredDuration;
+    timer.remainingCentiseconds = enteredDuration;
+  }
+
+  if (timer.isFinished || timer.remainingCentiseconds === 0) {
+    timer.remainingCentiseconds = timer.durationCentiseconds;
+  }
+
+  timer.isFinished = false;
+  timer.startedAtMs = Date.now();
+}
+
+function startCurrentClock() {
+  if (state.mode === 'timer') {
+    startTimer();
+  } else {
+    startStopwatch();
+  }
+
+  if (isAnyClockRunning()) {
     saveState();
+    startPageUpdates();
   }
-
-  const stopwatchTime = state.stopwatch.elapsed +
-    (state.stopwatch.startedAt === null ? 0 : Math.floor((now - state.stopwatch.startedAt) / 10));
-  const currentTime = state.mode === 'timer'
-    ? timerRemaining(now)
-    : stopwatchTime;
-
-  $('display').textContent = formatTime(currentTime);
-  $('stopwatchTab').setAttribute('aria-selected', String(state.mode === 'stopwatch'));
-  $('timerTab').setAttribute('aria-selected', String(state.mode === 'timer'));
-  $('timerSettings').hidden = state.mode !== 'timer';
-  $('startBtn').disabled = state.mode === 'timer'
-    ? timer.startedAt !== null
-    : state.stopwatch.startedAt !== null;
-  $('pauseBtn').disabled = state.mode === 'timer'
-    ? timer.startedAt === null
-    : state.stopwatch.startedAt === null;
-  $('durationInput').disabled = timer.startedAt !== null;
-  $('status').textContent = state.mode === 'timer' && inputError
-    ? 'Введите время в формате MM:SS:CC.'
-    : state.mode === 'timer' && timer.finished ? 'Время вышло!' : '';
-
-  if (!isRunning() && interval !== null) {
-    clearInterval(interval);
-    interval = null;
-  }
+  updatePage();
 }
 
-let interval = null;
-
-function ensureTicking() {
-  if (interval === null) interval = setInterval(render, 10);
-}
-
-function start() {
-  if (state.mode === 'stopwatch') {
-    if (state.stopwatch.startedAt !== null) return;
-    state.stopwatch.startedAt = Date.now();
-  } else {
+function pauseCurrentClock() {
+  if (state.mode === 'timer') {
     const timer = state.timer;
-    if (timer.startedAt !== null) return;
-    const duration = parseTime($('durationInput').value);
-    if (duration === null || duration === 0) {
-      inputError = true;
-      render();
-      return;
-    }
-    inputError = false;
-    if (duration !== timer.duration) {
-      timer.duration = duration;
-      timer.remaining = duration;
-    }
-    if (timer.finished || timer.remaining === 0) timer.remaining = timer.duration;
-    timer.finished = false;
-    timer.startedAt = Date.now();
-  }
+    if (timer.startedAtMs === null) return;
 
-  saveState();
-  ensureTicking();
-  render();
-}
-
-function pause() {
-  if (state.mode === 'stopwatch') {
+    timer.remainingCentiseconds = getTimerTimeRemaining(Date.now());
+    timer.startedAtMs = null;
+  } else {
     const stopwatch = state.stopwatch;
-    if (stopwatch.startedAt === null) return;
-    stopwatch.elapsed += Math.floor((Date.now() - stopwatch.startedAt) / 10);
-    stopwatch.startedAt = null;
-  } else {
-    const timer = state.timer;
-    if (timer.startedAt === null) return;
-    timer.remaining = timerRemaining(Date.now());
-    timer.startedAt = null;
+    if (stopwatch.startedAtMs === null) return;
+
+    stopwatch.elapsedCentiseconds = getStopwatchTime(Date.now());
+    stopwatch.startedAtMs = null;
   }
 
   saveState();
-  render();
+  updatePage();
 }
 
-function reset() {
-  if (state.mode === 'stopwatch') {
-    state.stopwatch.elapsed = 0;
-    state.stopwatch.startedAt = null;
+function resetCurrentClock() {
+  if (state.mode === 'timer') {
+    state.timer.remainingCentiseconds = state.timer.durationCentiseconds;
+    state.timer.startedAtMs = null;
+    state.timer.isFinished = false;
   } else {
-    state.timer.remaining = state.timer.duration;
-    state.timer.startedAt = null;
-    state.timer.finished = false;
+    state.stopwatch.elapsedCentiseconds = 0;
+    state.stopwatch.startedAtMs = null;
   }
 
   saveState();
-  render();
+  updatePage();
 }
 
-function setMode(mode) {
+function changeMode(mode) {
   state.mode = mode;
   saveState();
-  render();
+  updatePage();
 }
 
-$('stopwatchTab').addEventListener('click', () => setMode('stopwatch'));
-$('timerTab').addEventListener('click', () => setMode('timer'));
-$('startBtn').addEventListener('click', start);
-$('pauseBtn').addEventListener('click', pause);
-$('resetBtn').addEventListener('click', reset);
-$('durationInput').addEventListener('input', () => {
-  const duration = parseTime($('durationInput').value);
-  inputError = duration === null;
-  if (duration !== null) {
-    state.timer.duration = duration;
-    state.timer.remaining = duration;
-    state.timer.finished = false;
+function handleDurationInput() {
+  const enteredDuration = parseTimeInput(elements.durationInput.value);
+  hasInputError = enteredDuration === null;
+
+  if (enteredDuration !== null) {
+    state.timer.durationCentiseconds = enteredDuration;
+    state.timer.remainingCentiseconds = enteredDuration;
+    state.timer.isFinished = false;
     saveState();
   }
-  render();
-});
 
-document.addEventListener('visibilitychange', () => {
-  render();
-  saveState();
-});
-window.addEventListener('beforeunload', saveState);
-
-if (state.timer.duration > 0) {
-  $('durationInput').value = formatTime(state.timer.duration);
-} else {
-  const initialDuration = parseTime($('durationInput').value);
-  if (initialDuration !== null) {
-    state.timer.duration = initialDuration;
-    state.timer.remaining = initialDuration;
-  }
+  updatePage();
 }
 
-if (isRunning()) ensureTicking();
-render();
+function handleTabVisibilityChange() {
+  updatePage();
+  saveState();
+}
+
+function showSavedTimerDuration() {
+  if (state.timer.durationCentiseconds > 0) {
+    elements.durationInput.value = formatTime(state.timer.durationCentiseconds);
+    return;
+  }
+
+  const initialDuration = parseTimeInput(elements.durationInput.value);
+  if (initialDuration === null) return;
+
+  state.timer.durationCentiseconds = initialDuration;
+  state.timer.remainingCentiseconds = initialDuration;
+}
+
+elements.stopwatchTab.addEventListener('click', () => changeMode('stopwatch'));
+elements.timerTab.addEventListener('click', () => changeMode('timer'));
+elements.startButton.addEventListener('click', startCurrentClock);
+elements.pauseButton.addEventListener('click', pauseCurrentClock);
+elements.resetButton.addEventListener('click', resetCurrentClock);
+elements.durationInput.addEventListener('input', handleDurationInput);
+elements.themeButton.addEventListener('click', toggleTheme);
+document.addEventListener('visibilitychange', handleTabVisibilityChange);
+window.addEventListener('beforeunload', saveState);
+
+applyTheme();
+showSavedTimerDuration();
+if (isAnyClockRunning()) startPageUpdates();
+updatePage();
